@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Market Monitor</title>
+
+
+
+
+
+
+
+
+
+
+
+
+<!-- Live Chart.js loader (CSV from Google Sheets) -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns"></script>
+<script>
+async function loadPriceCsv(csvUrl) {
+  const text = await fetch(csvUrl + (csvUrl.includes('?') ? '&' : '?') + '_ts=' + Date.now(), { cache: 'no-store' }).then(r => r.text());
+  const lines = text.trim().split(/\r?\n/);
+  if (lines.length < 2) return [];
+
+  const headerLine = lines[0];
+  const delim = headerLine.includes(';') ? ';' : ',';
+  const headers = headerLine.split(delim).map(h => h.trim().toLowerCase());
+  const iDate  = headers.findIndex(h => /date|datum/.test(h));
+  const iClose = headers.findIndex(h => /close|schluss/.test(h));
+  const iHigh  = headers.findIndex(h => /high|hoch/.test(h));
+  const iLow   = headers.findIndex(h => /low|tief/.test(h));
+
+  const toNum = v => {
+    const s = String(v ?? '').trim().replace(/\./g, '').replace(',', '.');
+    const n = parseFloat(s);
+    return Number.isFinite(n) ? n : null;
+  };
+  const parseDate = s => {
+    const dOnly = String(s).split(' ')[0];
+    if (/\d{1,2}\.\d{1,2}\.\d{4}/.test(dOnly)) {
+      const [dd, mm, yyyy] = dOnly.split('.').map(x => parseInt(x, 10));
+      return new Date(yyyy, mm - 1, dd);
+    }
+    return new Date(dOnly);
+  };
+
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    const parts = lines[i].split(delim).map(x => x.trim());
+    const d = parseDate(parts[iDate]);
+    const close = toNum(parts[iClose]);
+    const high  = toNum(parts[iHigh]);
+    const low   = toNum(parts[iLow]);
+    if (d && !isNaN(d) && close != null) rows.push({ date: d, close, high, low });
+  }
+  rows.sort((a,b)=>a.date-b.date);
+  const out = [];
+  let last = '';
+  for (const r of rows) {
+    const k = r.date.toISOString().slice(0,10);
+    if (k !== last) out.push(r), last = k;
+  }
+  return out;
+}
+
+function sma(dataXY, n) {
+  let sum = 0;
+  return dataXY.map((p, i) => {
+    sum += p.y;
+    if (i >= n) sum -= dataXY[i - n].y;
+    return { x: p.x, y: i + 1 >= n ? sum / n : null };
+  });
+}
+
+async function refreshChartFromCsv(csvUrl, chart) {
+  const rows = await loadPriceCsv(csvUrl);
+  const closeData = rows.map(r => ({ x: r.date, y: r.close }));
+  const sma50  = sma(closeData, 50);
+  const sma200 = sma(closeData, 200);
+
+  const ensure = (label, color) => {
+    let ds = chart.data.datasets.find(d => d.label === label);
+    if (!ds) {
+      ds = { label: label, borderColor: color, data: [] };
+      chart.data.datasets.push(ds);
+    }
+    return ds;
+  };
+
+  ensure('Close', 'orange').data = closeData;
+  ensure('SMA 50', 'green').data = sma50;
+  ensure('SMA 200', 'red').data  = sma200;
+
+  chart.options.scales.x.type = 'time';
+  chart.options.scales.x.time = { tooltipFormat: 'yyyy-MM-dd', unit: 'month' };
+  chart.update();
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  const el = document.getElementById('myChart');
+  if (!el) return;
+  const ctx = el.getContext('2d');
+  const chart = new Chart(ctx, {
+    type: 'line',
+    data: { datasets: [] },
+    options: {
+      responsive: true,
+      interaction: { mode: 'nearest', intersect: false },
+      scales: { x: { type: 'time' }, y: { beginAtZero: false } }
+    }
+  });
+
+  const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vS4HUCRpW59DkLhcsLyzqzUqpmpThTiPFG27tNU2blB6IafAuXwfhXvidvotjsCkX5PNP-6T5XyZJ-G/pub?output=csv";
+  await refreshChartFromCsv(CSV_URL, chart);
+  setInterval(() => refreshChartFromCsv(CSV_URL, chart), 15 * 60 * 1000);
+});
+</script>
+</body>
+</html>
